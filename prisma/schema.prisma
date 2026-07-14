@@ -1,0 +1,88 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Company {
+  id           String        @id @default(cuid())
+  name         String
+  cnpj         String        @unique
+  createdAt    DateTime      @default(now())
+  chargePoints ChargePoint[]
+}
+
+model ChargePoint {
+  id               String          @id @default(cuid())
+  companyId        String
+  company          Company         @relation(fields: [companyId], references: [id])
+  chargeBoxId      String          @unique
+  description      String?
+  addressStreet    String?
+  addressCity      String?
+  addressState     String?
+  isRegistered     Boolean         @default(true)
+  lastHeartbeatAt  DateTime?
+  pricingProfileId String?
+  pricingProfile   PricingProfile? @relation(fields: [pricingProfileId], references: [id])
+  connectors       Connector[]
+  createdAt        DateTime        @default(now())
+}
+
+model Connector {
+  id            String          @id @default(cuid())
+  chargePointId String
+  chargePoint   ChargePoint     @relation(fields: [chargePointId], references: [id])
+  connectorId   Int
+  type          String          @default("Type2")
+  status        ConnectorStatus @default(AVAILABLE)
+  transactions  Transaction[]
+  @@unique([chargePointId, connectorId])
+}
+
+enum ConnectorStatus {
+  AVAILABLE
+  OCCUPIED
+  UNAVAILABLE
+  FAULTED
+}
+
+model PricingProfile {
+  id               String        @id @default(cuid())
+  name             String
+  pricePerKwhCents Int
+  costPerKwhCents  Int
+  chargePoints     ChargePoint[]
+}
+
+model Transaction {
+  id                String        @id @default(cuid())
+  uuid              String        @unique @default(uuid())
+  connectorId       String
+  connector         Connector     @relation(fields: [connectorId], references: [id])
+  userId            String?
+  ocppTransactionId Int?
+  paymentType       PaymentType
+  paymentStatus     PaymentStatus @default(PENDING)
+  startTimestamp    DateTime
+  stopTimestamp     DateTime?
+  energyWh          Int?
+  costCents         Int?
+  incomeCents       Int?
+  createdAt         DateTime      @default(now())
+}
+
+enum PaymentType {
+  WALLET
+  CARD
+}
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  CANCELLED
+  REFUNDED
+}
