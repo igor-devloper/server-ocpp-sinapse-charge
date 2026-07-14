@@ -92,7 +92,15 @@ async function startTransaction(chargeBoxId: string, data: Record<string, unknow
   const pending = await prisma.transaction.findFirst({ where: { connectorId: connector.id, paymentStatus: "PENDING", ocppTransactionId: null }, orderBy: { createdAt: "desc" }, select: { id: true } });
   if (!pending) return { transactionId: 0, idTagInfo: { status: "Invalid" } };
   const ocppTransactionId = randomInt(1, 2_147_483_647);
-  await prisma.transaction.update({ where: { id: pending.id }, data: { ocppTransactionId, startTimestamp: typeof data.timestamp === "string" ? new Date(data.timestamp) : new Date() } });
+  const meterStartWh = Number(data.meterStart);
+  await prisma.transaction.update({
+    where: { id: pending.id },
+    data: {
+      ocppTransactionId,
+      meterStartWh: Number.isFinite(meterStartWh) ? Math.round(meterStartWh) : null,
+      startTimestamp: typeof data.timestamp === "string" ? new Date(data.timestamp) : new Date(),
+    },
+  });
   return { transactionId: ocppTransactionId, idTagInfo: { status: "Accepted" } };
 }
 
@@ -115,17 +123,63 @@ function readEnergyWh(data: Record<string, unknown>) {
 
 async function updateMeterValues(data: Record<string, unknown>) {
   const transactionId = Number(data.transactionId);
-  const energyWh = readEnergyWh(data);
-  if (Number.isInteger(transactionId) && energyWh !== null) await prisma.transaction.updateMany({ where: { ocppTransactionId: transactionId, paymentStatus: "PENDING" }, data: { energyWh } });
+  const meterReadingWh = readEnergyWh(data);
+  if (!Number.isInteger(transactionId) || meterReadingWh === null) return;
+
+  const transaction = await prisma.transaction.findFirst({
+    where: { ocppTransactionId: transactionId, paymentStatus: "PENDING" },
+    include: {
+      connector: {
+        include: { chargePoint: { include: { pricingProfile: true } } },
+      },
+    },
+  });
+  if (!transaction) return;
+
+  const energyWh = Math.max(0, meterReadingWh - (transaction.meterStartWh ?? 0));
+  await prisma.transaction.update({
+    where: { id: transaction.id },
+    data: { energyWh },
+  });
+
+  const pricePerKwhCents = transaction.connector.chargePoint.pricingProfile?.pricePerKwhCents;
+  if (
+    transaction.paymentType !== "WALLET" ||
+    !transaction.reservationActive ||
+    !transaction.reservedAmountCents ||
+    !pricePerKwhCents ||
+    transaction.stopRequestedAt
+  ) return;
+
+  const currentAmountCents = Math.round((energyWh * pricePerKwhCents) / 1000);
+  if (currentAmountCents < Math.floor(transaction.reservedAmountCents * 0.95)) return;
+
+  const marked = await prisma.transaction.updateMany({
+    where: { id: transaction.id, stopRequestedAt: null },
+    data: { stopRequestedAt: new Date() },
+  });
+  if (marked.count === 0) return;
+
+  void sendCall(
+    transaction.connector.chargePoint.chargeBoxId,
+    "RemoteStopTransaction",
+    { transactionId },
+  ).catch(async (error) => {
+    console.error("Falha ao parar recarga próxima do limite", error);
+    await prisma.transaction.update({
+      where: { id: transaction.id },
+      data: { stopRequestedAt: null },
+    });
+  });
 }
 
 async function closeTransaction(data: Record<string, unknown>) {
   const ocppTransactionId = Number(data.transactionId);
-  const energyWh = Number.isFinite(Number(data.meterStop)) ? Math.round(Number(data.meterStop)) : 0;
+  const meterStopWh = Number.isFinite(Number(data.meterStop)) ? Math.round(Number(data.meterStop)) : 0;
   const nextUrl = process.env.NEXT_SERVER_URL?.replace(/\/$/, "");
   const secret = process.env.OCPP_SERVICE_SECRET;
   if (!nextUrl || !secret) throw new Error("NEXT_SERVER_URL/OCPP_SERVICE_SECRET não configurados.");
-  const response = await fetch(`${nextUrl}/api/transactions/stop`, { method: "POST", headers: { "Content-Type": "application/json", "x-internal-secret": secret }, body: JSON.stringify({ ocppTransactionId, energyWh }) });
+  const response = await fetch(`${nextUrl}/api/transactions/stop`, { method: "POST", headers: { "Content-Type": "application/json", "x-internal-secret": secret }, body: JSON.stringify({ ocppTransactionId, meterStopWh }) });
   if (!response.ok) throw new Error(`Next retornou HTTP ${response.status}.`);
 }
 

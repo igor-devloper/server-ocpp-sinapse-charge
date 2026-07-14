@@ -24,6 +24,8 @@ model ChargePoint {
   addressStreet    String?
   addressCity      String?
   addressState     String?
+  latitude         Float?
+  longitude        Float?
   isRegistered     Boolean         @default(true)
   lastHeartbeatAt  DateTime?
   pricingProfileId String?
@@ -40,6 +42,7 @@ model Connector {
   type          String          @default("Type2")
   status        ConnectorStatus @default(AVAILABLE)
   transactions  Transaction[]
+
   @@unique([chargePointId, connectorId])
 }
 
@@ -59,20 +62,27 @@ model PricingProfile {
 }
 
 model Transaction {
-  id                String        @id @default(cuid())
-  uuid              String        @unique @default(uuid())
-  connectorId       String
-  connector         Connector     @relation(fields: [connectorId], references: [id])
-  userId            String?
-  ocppTransactionId Int?
-  paymentType       PaymentType
-  paymentStatus     PaymentStatus @default(PENDING)
-  startTimestamp    DateTime
-  stopTimestamp     DateTime?
-  energyWh          Int?
-  costCents         Int?
-  incomeCents       Int?
-  createdAt         DateTime      @default(now())
+  id                    String        @id @default(cuid())
+  uuid                  String        @unique @default(uuid())
+  connectorId           String
+  connector             Connector     @relation(fields: [connectorId], references: [id])
+  userId                String?
+  ocppTransactionId     Int?
+  meterStartWh          Int?
+  paymentType           PaymentType
+  paymentStatus         PaymentStatus @default(PENDING)
+  startTimestamp        DateTime
+  stopTimestamp         DateTime?
+  energyWh              Int?
+  reservedAmountCents   Int?
+  reservationActive     Boolean       @default(false)
+  calculatedAmountCents Int?
+  costCents             Int?
+  incomeCents           Int?
+  companyPayableCents   Int?
+  platformMarginCents   Int?
+  stopRequestedAt       DateTime?
+  createdAt             DateTime      @default(now())
 }
 
 enum PaymentType {
