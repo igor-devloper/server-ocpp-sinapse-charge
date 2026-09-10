@@ -185,15 +185,23 @@ async function closeTransaction(data: Record<string, unknown>) {
 
 server.on("upgrade", (request, socket, head) => {
   const url = new URL(request.url || "/", `http://${request.headers.host}`);
-  const match = url.pathname.match(/^\/ocpp\/([^/]+)$/);
-  if (!match) return socket.destroy();
+  console.log("[upgrade] tentativa de conexão", { path: url.pathname, ip: request.socket.remoteAddress });
+  const match = url.pathname.match(/^\/ocpp\/([^/]+?)\/?$/);
+  if (!match) {
+    console.warn("[upgrade] path não bateu com /ocpp/:chargeBoxId, encerrando socket", { path: url.pathname });
+    return socket.destroy();
+  }
   const chargeBoxId = decodeURIComponent(match[1]);
   wss.handleUpgrade(request, socket, head, (ws) => wss.emit("connection", ws, chargeBoxId));
 });
 
 wss.on("connection", (ws, chargeBoxId: string) => {
+  console.log("[connection] carregador conectado", { chargeBoxId });
   activeConnections.set(chargeBoxId, ws);
-  ws.on("close", () => activeConnections.get(chargeBoxId) === ws && activeConnections.delete(chargeBoxId));
+  ws.on("close", (code, reason) => {
+    console.log("[connection] carregador desconectou", { chargeBoxId, code, reason: reason.toString() });
+    activeConnections.get(chargeBoxId) === ws && activeConnections.delete(chargeBoxId);
+  });
   ws.on("message", async (raw) => {
     try {
       const message = JSON.parse(raw.toString()) as OcppIncoming;
@@ -206,6 +214,7 @@ wss.on("connection", (ws, chargeBoxId: string) => {
       }
       if (message[0] !== 2) return;
       const [, messageId, action, data] = message;
+      console.log("[message] recebido do carregador", { chargeBoxId, action });
       let payload: Record<string, unknown> = {};
       if (action === "BootNotification") {
         payload = { status: (await isChargePointRegistered(chargeBoxId)) ? "Accepted" : "Rejected", currentTime: new Date().toISOString(), interval: 60 };
