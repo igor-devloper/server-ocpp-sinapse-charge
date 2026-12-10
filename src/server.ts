@@ -72,6 +72,8 @@ async function updateStatus(chargeBoxId: string, data: Record<string, unknown>) 
   if (!chargePoint) return;
   const connectorId = Number(data.connectorId);
   const status = mapConnectorStatus(data.status);
+  const ocppStatus = typeof data.status === "string" ? data.status : null;
+  console.log("[status]", { chargeBoxId, connectorId, ocppStatus, errorCode: data.errorCode });
   if (connectorId === 0) {
     await prisma.connector.updateMany({ where: { chargePointId: chargePoint.id }, data: { status } });
     return;
@@ -79,8 +81,8 @@ async function updateStatus(chargeBoxId: string, data: Record<string, unknown>) 
   if (Number.isInteger(connectorId) && connectorId > 0) {
     await prisma.connector.upsert({
       where: { chargePointId_connectorId: { chargePointId: chargePoint.id, connectorId } },
-      create: { chargePointId: chargePoint.id, connectorId, status },
-      update: { status },
+      create: { chargePointId: chargePoint.id, connectorId, status, ocppStatus },
+      update: { status, ocppStatus },
     });
   }
 }
