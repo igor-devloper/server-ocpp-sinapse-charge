@@ -1,3 +1,8 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -7,38 +12,231 @@ datasource db {
   provider = "postgresql"
 }
 
+// Empresa cliente que compra a plataforma Sinapse Charge pra gerir
+// os carregadores dela. Não existe usuário/carregador sem empresa,
+// exceto o time interno da Sinapse (PLATFORM_ADMIN, companyId nulo).
 model Company {
-  id           String        @id @default(cuid())
+  id        String   @id @default(cuid())
+  name      String
+  cnpj      String   @unique
+  createdAt DateTime @default(now())
+
+  // White-label: identidade que o painel, a página do QR e o app exibem.
+  slug         String  @unique // usado em URLs públicas e na API de branding
+  brandName    String? // nome exibido ao motorista (cai em name se vazio)
+  logoUrl      String?
+  primaryColor String  @default("#f5a800") // hex #RRGGBB
+  appUrl       String? // link do app (loja/universal link) aberto pelo QR
+  isActive     Boolean @default(true)
+
+  users            User[]
+  chargePoints     ChargePoint[]
+  financialEntries CompanyFinancialEntry[]
+  settlements      CompanySettlement[]
+}
+
+enum UserRole {
+  PLATFORM_ADMIN // time da Sinapse Charge - gerencia todas as empresas
+  COMPANY_ADMIN // admin de uma empresa cliente - gerencia os carregadores dela
+  DRIVER // motorista - carrega o veículo, tem carteira/cartão
+}
+
+model User {
+  id           String   @id @default(cuid())
   name         String
-  cnpj         String        @unique
-  createdAt    DateTime      @default(now())
-  chargePoints ChargePoint[]
+  email        String   @unique
+  phone        String?
+  docNumber    String? // CPF
+  docType      String   @default("CPF")
+  passwordHash String
+  role         UserRole @default(DRIVER)
+
+  // Obrigatório pra COMPANY_ADMIN e DRIVER; nulo pra PLATFORM_ADMIN.
+  companyId String?
+  company   Company? @relation(fields: [companyId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  wallet              Wallet?
+  cards               Card[]
+  rfidTags            RfidTag[]
+  transactions        Transaction[]
+  sessions            AuthSession[]
+  mercadoPagoPayments MercadoPagoPayment[]
+}
+
+model MercadoPagoPayment {
+  paymentId        String       @id
+  userId           String
+  user             User         @relation(fields: [userId], references: [id])
+  amountCents      Int
+  providerFeeCents Int?
+  netAmountCents   Int?
+  processedAt      DateTime     @default(now())
+  walletEntry      WalletEntry?
+
+  @@index([userId])
+}
+
+model AuthSession {
+  tokenHash String   @id
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Wallet {
+  id                   String        @id @default(cuid())
+  userId               String        @unique
+  user                 User          @relation(fields: [userId], references: [id])
+  balanceCents         Int           @default(0)
+  reservedBalanceCents Int           @default(0)
+  updatedAt            DateTime      @updatedAt
+  entries              WalletEntry[]
+}
+
+enum WalletEntryType {
+  PIX_CREDIT
+  CHARGE_RESERVATION
+  CHARGE_DEBIT
+  RESERVATION_RELEASE
+  REFUND
+  ADMIN_ADJUSTMENT
+}
+
+model WalletEntry {
+  id                   String              @id @default(cuid())
+  walletId             String
+  wallet               Wallet              @relation(fields: [walletId], references: [id])
+  type                 WalletEntryType
+  amountCents          Int
+  reservedDeltaCents   Int                 @default(0)
+  balanceAfterCents    Int
+  reservedAfterCents   Int
+  description          String
+  idempotencyKey       String              @unique
+  transactionId        String?
+  transaction          Transaction?        @relation(fields: [transactionId], references: [id])
+  mercadoPagoPaymentId String?             @unique
+  mercadoPagoPayment   MercadoPagoPayment? @relation(fields: [mercadoPagoPaymentId], references: [paymentId])
+  createdAt            DateTime            @default(now())
+
+  @@index([walletId, createdAt])
+  @@index([transactionId])
+}
+
+// Cartão tokenizado via Checkout Transparente do Mercado Pago.
+// Nunca guardamos número de cartão - só o token/ID que o MP retorna.
+model Card {
+  id                    String   @id @default(cuid())
+  userId                String
+  user                  User     @relation(fields: [userId], references: [id])
+  mercadoPagoCustomerId String
+  mercadoPagoCardId     String
+  lastFourDigits        String
+  brand                 String
+  createdAt             DateTime @default(now())
+}
+
+model RfidTag {
+  id        String   @id @default(cuid())
+  tagId     String   @unique // identificação física da tag/cartão RFID
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
 }
 
 model ChargePoint {
   id               String          @id @default(cuid())
   companyId        String
   company          Company         @relation(fields: [companyId], references: [id])
+  // Identidade OCPP. Nasce provisória ("pendente-xxxx") e é trocada pelo ID real
+  // assim que o carregador conecta pelo link de pareamento (ver pairingToken).
   chargeBoxId      String          @unique
+  publicCode       String          @unique // código curto impresso no QR (ex.: 482913)
+  pairingToken     String          @unique // segredo embutido na URL OCPP de pareamento
+  pairedAt         DateTime? // nulo = ainda aguardando o primeiro BootNotification
   description      String?
   addressStreet    String?
   addressCity      String?
   addressState     String?
   latitude         Float?
   longitude        Float?
-  isRegistered     Boolean         @default(true)
-  lastHeartbeatAt  DateTime?
+  isRegistered     Boolean         @default(true) // controla Accepted/Rejected no BootNotification
+  lastHeartbeatAt  DateTime? // atualizado pelo serviço OCPP a cada Heartbeat recebido
+  lastConnectedAt  DateTime?
+  vendor           String? // informado pelo próprio carregador no BootNotification
+  model            String?
+  firmwareVersion  String?
+  serialNumber     String?
+  isActive         Boolean         @default(true) // desabilitar tira do app sem apagar histórico
+  isPublic         Boolean         @default(true)
   pricingProfileId String?
   pricingProfile   PricingProfile? @relation(fields: [pricingProfileId], references: [id])
   connectors       Connector[]
+  events           ChargePointEvent[]
   createdAt        DateTime        @default(now())
+
+  @@index([companyId, createdAt])
+}
+
+enum ChargePointEventType {
+  CONNECTED
+  DISCONNECTED
+  BOOT
+  PAIRED
+  STATUS
+  TRANSACTION_START
+  TRANSACTION_STOP
+  REMOTE_COMMAND
+  REJECTED
+  CONFIG
+  ERROR
+}
+
+// Log operacional do carregador (alimenta a aba "Logs" e o log geral).
+model ChargePointEvent {
+  id            String               @id @default(cuid())
+  chargePointId String
+  chargePoint   ChargePoint          @relation(fields: [chargePointId], references: [id], onDelete: Cascade)
+  type          ChargePointEventType
+  connectorId   Int?
+  message       String
+  data          Json?
+  createdAt     DateTime             @default(now())
+
+  @@index([chargePointId, createdAt])
+  @@index([createdAt])
+}
+
+// Equipamentos que conectaram no servidor OCPP com um ID que ainda não está
+// vinculado a nenhum carregador cadastrado. O admin vincula com um clique.
+model DiscoveredChargePoint {
+  id              String   @id @default(cuid())
+  chargeBoxId     String   @unique
+  vendor          String?
+  model           String?
+  serialNumber    String?
+  firmwareVersion String?
+  remoteAddress   String?
+  attempts        Int      @default(1)
+  firstSeenAt     DateTime @default(now())
+  lastSeenAt      DateTime @default(now())
+
+  @@index([lastSeenAt])
 }
 
 model Connector {
   id            String          @id @default(cuid())
   chargePointId String
   chargePoint   ChargePoint     @relation(fields: [chargePointId], references: [id])
-  connectorId   Int
+  connectorId   Int // número do conector dentro do carregador (1, 2...)
   type          String          @default("Type2")
   status        ConnectorStatus @default(AVAILABLE)
   ocppStatus    String? // status original do OCPP 1.6 (Available, Preparing, Charging...)
@@ -57,33 +255,85 @@ enum ConnectorStatus {
 model PricingProfile {
   id               String        @id @default(cuid())
   name             String
-  pricePerKwhCents Int
-  costPerKwhCents  Int
+  pricePerKwhCents Int // preço cobrado do usuário, por kWh
+  costPerKwhCents  Int // custo de energia pra plataforma, por kWh
   chargePoints     ChargePoint[]
 }
 
 model Transaction {
-  id                    String        @id @default(cuid())
-  uuid                  String        @unique @default(uuid())
+  id                    String                 @id @default(cuid())
+  uuid                  String                 @unique @default(uuid())
   connectorId           String
-  connector             Connector     @relation(fields: [connectorId], references: [id])
+  connector             Connector              @relation(fields: [connectorId], references: [id])
   userId                String?
-  ocppTransactionId     Int?
+  user                  User?                  @relation(fields: [userId], references: [id])
+  ocppTransactionId     Int? // id numérico retornado pelo StartTransaction do OCPP
   meterStartWh          Int?
   paymentType           PaymentType
-  paymentStatus         PaymentStatus @default(PENDING)
+  paymentStatus         PaymentStatus          @default(PENDING)
   startTimestamp        DateTime
   stopTimestamp         DateTime?
   energyWh              Int?
+  costCents             Int? // custo pra plataforma
+  incomeCents           Int? // valor cobrado do usuário
   reservedAmountCents   Int?
-  reservationActive     Boolean       @default(false)
+  reservationActive     Boolean                @default(false)
   calculatedAmountCents Int?
-  costCents             Int?
-  incomeCents           Int?
   companyPayableCents   Int?
   platformMarginCents   Int?
   stopRequestedAt       DateTime?
-  createdAt             DateTime      @default(now())
+  createdAt             DateTime               @default(now())
+  walletEntries         WalletEntry[]
+  companyFinancialEntry CompanyFinancialEntry?
+
+  @@index([connectorId, startTimestamp])
+  @@index([startTimestamp])
+}
+
+enum CompanyFinancialEntryType {
+  CHARGE_PAYABLE
+  REVERSAL
+  ADJUSTMENT
+}
+
+model CompanyFinancialEntry {
+  id             String                    @id @default(cuid())
+  companyId      String
+  company        Company                   @relation(fields: [companyId], references: [id])
+  transactionId  String?                   @unique
+  transaction    Transaction?              @relation(fields: [transactionId], references: [id])
+  settlementId   String?
+  settlement     CompanySettlement?        @relation(fields: [settlementId], references: [id])
+  type           CompanyFinancialEntryType
+  amountCents    Int
+  description    String
+  idempotencyKey String                    @unique
+  createdAt      DateTime                  @default(now())
+
+  @@index([companyId, createdAt])
+  @@index([settlementId])
+}
+
+enum CompanySettlementStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
+model CompanySettlement {
+  id          String                  @id @default(cuid())
+  companyId   String
+  company     Company                 @relation(fields: [companyId], references: [id])
+  periodStart DateTime
+  periodEnd   DateTime
+  amountCents Int
+  status      CompanySettlementStatus @default(PENDING)
+  paidAt      DateTime?
+  notes       String?
+  entries     CompanyFinancialEntry[]
+  createdAt   DateTime                @default(now())
+
+  @@index([companyId, status])
 }
 
 enum PaymentType {
